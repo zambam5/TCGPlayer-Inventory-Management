@@ -4,6 +4,7 @@ import numpy as np
 # TODO decide whether a flask app or CLI is better
 # a flask app would include the ability to upload the csvs
 # ? porque no los dos
+# TODO the way files are managed will need to be updated
 
 TCG_PRICE_FILE = "tcg-full-magic-inventory.csv"
 TCG_INVENTORY_FILE = "tcg-inventory.csv"
@@ -13,11 +14,28 @@ SHIPPING_COST = 1
 
 
 def clean_inventory_condition(df: pd.DataFrame) -> pd.DataFrame:
+    """The locally scanned inventory stores conditions differently than
+    the TCG Player seller inventory. This function corrects the local inventory
+    to match the TCG formatting
+
+    Args:
+        df (pd.DataFrame): The local inventory
+
+    Returns:
+        pd.DataFrame: Local inventory cleaned up
+    """
     df.loc[df["Printing"] == "Foil", "Condition"] += " Foil"
     return df
 
 
 def update_tcg_inventory(df_tcg: pd.DataFrame, df_inventory: pd.DataFrame):
+    """Update TCG Player store inventory from local file
+
+    Args:
+        df_tcg (pd.DataFrame): Dataframe for current TCG player inventory
+        df_inventory (pd.DataFrame): Scanned inventory to be added
+    """
+    # TODO this should probably output a dataframe
     df_inventory_cleaned = clean_inventory_condition(df_inventory)
     df_merged = pd.merge(
         df_tcg,
@@ -34,6 +52,14 @@ def update_tcg_inventory(df_tcg: pd.DataFrame, df_inventory: pd.DataFrame):
 
 
 def update_inventory_pricing(df: pd.DataFrame):
+    """Take a dataframe in TCG player inventory settings, update the listed price to lowest price
+    This is used when adding a local scanned inventory to the larger store
+    Or as a fall back
+
+    Args:
+        df (pd.DataFrame): TCG player inventory
+    """
+    # TODO this should ouput a dataframe
     df["TCG Marketplace Price"] = df["TCG Low Price With Shipping"].fillna(
         df["TCG Market Price"]
     )
