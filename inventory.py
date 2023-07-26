@@ -67,6 +67,14 @@ def update_inventory_pricing(df: pd.DataFrame):
 
 
 def update_tcg_pricing(df: pd.DataFrame):
+    """Take a dataframe for a TCG player store inventory and adjust prices
+    based on a specific strategy
+
+    Args:
+        df (pd.DataFrame): TCG Player store inventory
+    """
+    # TODO this should return a dataframe
+    # TODO add a way to change the pricing strategy
     try:
         # Iterate over each row in the dataframe
         for index, row in df.iterrows():
