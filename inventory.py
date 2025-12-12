@@ -10,7 +10,7 @@ TCG_PRICE_FILE = "tcg-full-magic-inventory.csv"
 TCG_INVENTORY_FILE = "tcg-inventory.csv"
 INVENTORY_FILE = "sell_inventory.csv"
 OUTPUT_FILE = "output.csv"
-SHIPPING_COST = 1
+SHIPPING_COST = 1.27
 
 
 def clean_inventory_condition(df: pd.DataFrame) -> pd.DataFrame:
@@ -45,10 +45,43 @@ def update_tcg_inventory(df_tcg: pd.DataFrame, df_inventory: pd.DataFrame):
         how="inner",
         suffixes=("", "_inventory"),
     )
+    process_purchase(df_merged)
     df_merged["Add to Quantity"] = df_merged["Quantity"]
     update_inventory_pricing(df_merged)
     df_final = df_merged[df_tcg.columns]
-    df_final.to_csv(OUTPUT_FILE, index=False)
+    update_tcg_pricing(df_final)
+
+
+def determine_purchase_type(row: pd.DataFrame) -> str:
+    try:
+        x = float(row["TCG Low Price"])
+    except ValueError:
+        return "Purchase"
+    if x < 2:
+        return "Donation"
+    else:
+        return "Purchase"
+
+
+def process_purchase(df: pd.DataFrame) -> None:
+    df_purchase = df[
+        ["Product Name", "Set Name", "Condition", "TCG Low Price", "Add to Quantity"]
+    ].copy()
+    # Apply the function to create a new column
+    df_purchase["Sale Type"] = df_purchase.apply(determine_purchase_type, axis=1)
+
+    # Reorder the columns as desired
+    df_purchase = df_purchase[
+        [
+            "Product Name",
+            "Set Name",
+            "Condition",
+            "Sale Type",
+            "TCG Low Price",
+            "Add to Quantity",
+        ]
+    ]
+    df_purchase.to_csv("purchase.csv", index=False)
 
 
 def update_inventory_pricing(df: pd.DataFrame):
@@ -85,8 +118,8 @@ def update_tcg_pricing(df: pd.DataFrame):
             diff = market_price - low_price_with_shipping
             # if the low price is greater than the market price
             if diff < 0:
-                # set the price to be 120% of the way between the lowest listing and the market price
-                price = round(market_price + abs(diff) * 1.4, 2) - SHIPPING_COST
+                # set the price to be 125% of the way between the lowest listing and the market price
+                price = round(market_price + abs(diff) * 1.25, 2) - SHIPPING_COST
                 if price < 0.50:
                     # anything below 50 cents loses money
                     df.at[index, "TCG Marketplace Price"] = 0.50
@@ -95,7 +128,7 @@ def update_tcg_pricing(df: pd.DataFrame):
             elif diff >= 0:
                 price = (
                     round(
-                        low_price_with_shipping + (3 * diff / 4),
+                        low_price_with_shipping + (diff / 2),
                         2,
                     )
                     - SHIPPING_COST
@@ -114,8 +147,15 @@ def update_tcg_pricing(df: pd.DataFrame):
         update_inventory_pricing(df)
 
 
+def update_staged_pricing(df: pd.DataFrame):
+    process_purchase(df)
+    update_tcg_pricing(df)
+
+
 if __name__ == "__main__":
-    t = input("Are you updating inventory or updating pricing? ")
+    t = input(
+        "Are you updating inventory, updating pricing or updating staged inventory? "
+    )
     if t.lower() == "inventory":
         df_tcg = pd.read_csv(TCG_PRICE_FILE, keep_default_na=False, low_memory=False)
         df_inventory = pd.read_csv(INVENTORY_FILE, keep_default_na=False)
@@ -123,6 +163,9 @@ if __name__ == "__main__":
     elif t.lower() == "pricing":
         df = pd.read_csv(TCG_INVENTORY_FILE)
         update_tcg_pricing(df)
+    elif t.lower() == "staged":
+        df = pd.read_csv(TCG_INVENTORY_FILE)
+        update_staged_pricing(df)
     else:
         print(
             'The only valid responses are "inventory" or "pricing". Please try again.'
