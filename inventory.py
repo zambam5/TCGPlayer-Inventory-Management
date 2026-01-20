@@ -10,7 +10,7 @@ TCG_PRICE_FILE = "tcg-full-magic-inventory.csv"
 TCG_INVENTORY_FILE = "tcg-inventory.csv"
 INVENTORY_FILE = "sell_inventory.csv"
 OUTPUT_FILE = "output.csv"
-SHIPPING_COST = 1.27
+SHIPPING_COST = 1.33
 
 
 def clean_inventory_condition(df: pd.DataFrame) -> pd.DataFrame:
