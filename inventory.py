@@ -1,16 +1,48 @@
 import pandas as pd
-import numpy as np
 
 # TODO decide whether a flask app or CLI is better
-# a flask app would include the ability to upload the csvs
-# ? porque no los dos
+# 3 years later I think this will be Django
 # TODO the way files are managed will need to be updated
 
+# -------------------------------
+# Configuration / constants
+# -------------------------------
+
+# Files
 TCG_PRICE_FILE = "tcg-full-magic-inventory.csv"
 TCG_INVENTORY_FILE = "tcg-inventory.csv"
 INVENTORY_FILE = "sell_inventory.csv"
 OUTPUT_FILE = "output.csv"
+
+# Pricing Strategy
 SHIPPING_COST = 1.33
+MIN_PRICE = 0.5
+UNDERPRICED_FRACTION = 0.50  # move halfway toward market
+OVERPRICED_FRACTION = 0.75  # move most of the way toward low listing
+
+# Tiered Pricing Strategy not in use
+VALUE_TIER_DICT = {
+    (0.00, 2.00): (0.40, 0.60),  # bulk / cheap
+    (2.00, 10.00): (0.50, 0.75),  # mid-value
+    (10.00, float("inf")): (0.60, 0.85),  # high-value
+}
+# (min_price, max_price, underpriced_fraction, overpriced_fraction)
+# not in current use, just thinking about it
+
+
+def get_fractions(market_price: float):
+    """Return underpriced and overpriced fractions based on tiers.
+    Currently not in use, reserved for future dynamic strategies"""
+    for (low, high), (under, over) in VALUE_TIER_DICT.items():
+        if low <= market_price < high:
+            return under, over
+    # fallback in case of unexpected price
+    return 0.50, 0.75
+
+
+# -------------------------------
+# Inventory processing
+# -------------------------------
 
 
 def clean_inventory_condition(df: pd.DataFrame) -> pd.DataFrame:
@@ -28,15 +60,11 @@ def clean_inventory_condition(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def update_tcg_inventory(df_tcg: pd.DataFrame, df_inventory: pd.DataFrame):
-    """Update TCG Player store inventory from local file
-
-    Args:
-        df_tcg (pd.DataFrame): Dataframe for current TCG player inventory
-        df_inventory (pd.DataFrame): Scanned inventory to be added
-    """
-    # TODO this should probably output a dataframe
+def update_tcg_inventory(
+    df_tcg: pd.DataFrame, df_inventory: pd.DataFrame
+) -> pd.DataFrame:
     df_inventory_cleaned = clean_inventory_condition(df_inventory)
+
     df_merged = pd.merge(
         df_tcg,
         df_inventory_cleaned,
@@ -45,17 +73,38 @@ def update_tcg_inventory(df_tcg: pd.DataFrame, df_inventory: pd.DataFrame):
         how="inner",
         suffixes=("", "_inventory"),
     )
-    process_purchase(df_merged)
+
     df_merged["Add to Quantity"] = df_merged["Quantity"]
-    update_inventory_pricing(df_merged)
+
+    # Ensure prices exist even if NaN
+    df_merged = update_inventory_pricing(df_merged)  # capture returned DataFrame
+
+    # Keep only original TCGPlayer columns
     df_final = df_merged[df_tcg.columns]
-    update_tcg_pricing(df_final)
+
+    # Apply pricing strategy
+    df_final = update_tcg_pricing(df_final)  # capture returned DataFrame
+
+    return df_final
+
+
+# -------------------------------
+# Purchase determination
+# -------------------------------
 
 
 def determine_purchase_type(row: pd.DataFrame) -> str:
+    """Determine if the item meets the threshold to give credit back
+
+    Args:
+        row (pd.DataFrame): DataFrame for the card
+
+    Returns:
+        str: Purchase or Donation
+    """
     try:
         x = float(row["TCG Low Price"])
-    except ValueError:
+    except (ValueError, TypeError):
         return "Purchase"
     if x < 2:
         return "Donation"
@@ -63,14 +112,27 @@ def determine_purchase_type(row: pd.DataFrame) -> str:
         return "Purchase"
 
 
-def process_purchase(df: pd.DataFrame) -> None:
+def process_purchase(
+    df: pd.DataFrame, write_csv: bool = True, filename: str = "purchase.csv"
+) -> pd.DataFrame:
+    """
+    Prepare the internal inventory CSV for purchased cards.
+
+    Args:
+        df (pd.DataFrame): Larger dataframe for TCGPlayer
+        write_csv (bool): If True, write purchase.csv to disk
+        filename (str): Output file name if writing CSV
+    Returns:
+        pd.DataFrame: Prepared purchase dataframe
+    """
     df_purchase = df[
         ["Product Name", "Set Name", "Condition", "TCG Low Price", "Add to Quantity"]
     ].copy()
-    # Apply the function to create a new column
+
+    # Apply sale type
     df_purchase["Sale Type"] = df_purchase.apply(determine_purchase_type, axis=1)
 
-    # Reorder the columns as desired
+    # Reorder columns
     df_purchase = df_purchase[
         [
             "Product Name",
@@ -81,92 +143,94 @@ def process_purchase(df: pd.DataFrame) -> None:
             "Add to Quantity",
         ]
     ]
-    df_purchase.to_csv("purchase.csv", index=False)
+
+    if write_csv:
+        df_purchase.to_csv(filename, index=False)
+
+    return df_purchase
 
 
-def update_inventory_pricing(df: pd.DataFrame):
-    """Take a dataframe in TCG player inventory settings, update the listed price to lowest price
-    This is used when adding a local scanned inventory to the larger store
-    Or as a fall back
+# -------------------------------
+# Pricing functions
+# -------------------------------
 
-    Args:
-        df (pd.DataFrame): TCG player inventory
-    """
-    # TODO this should ouput a dataframe
+
+def update_inventory_pricing(df: pd.DataFrame) -> pd.DataFrame:
+    """Fallback pricing: use low price or market price if missing."""
     df["TCG Marketplace Price"] = df["TCG Low Price With Shipping"].fillna(
         df["TCG Market Price"]
     )
-    df.to_csv("output.csv", index=False)
+    df["TCG Marketplace Price"] = df["TCG Marketplace Price"].clip(lower=MIN_PRICE)
+    return df
 
 
-def update_tcg_pricing(df: pd.DataFrame):
-    """Take a dataframe for a TCG player store inventory and adjust prices
-    based on a specific strategy
+def update_tcg_pricing(df: pd.DataFrame) -> pd.DataFrame:
+    """Apply pricing strategy to TCGPlayer store inventory
 
     Args:
         df (pd.DataFrame): TCG Player store inventory
     """
-    # TODO this should return a dataframe
-    # TODO add a way to change the pricing strategy
     try:
         # Iterate over each row in the dataframe
         for index, row in df.iterrows():
             low_price_with_shipping = row["TCG Low Price With Shipping"]
             market_price = row["TCG Market Price"]
 
-            # Check the condition and update the "TCG Marketplace Price" column accordingly
-            diff = market_price - low_price_with_shipping
-            # if the low price is greater than the market price
-            if diff < 0:
-                # set the price to be 125% of the way between the lowest listing and the market price
-                price = round(market_price + abs(diff) * 1.25, 2) - SHIPPING_COST
-                if price < 0.50:
-                    # anything below 50 cents loses money
-                    df.at[index, "TCG Marketplace Price"] = 0.50
-                else:
-                    df.at[index, "TCG Marketplace Price"] = price
-            elif diff >= 0:
-                price = (
-                    round(
-                        low_price_with_shipping + (diff / 2),
-                        2,
-                    )
-                    - SHIPPING_COST
-                )
-                if price < 0.50:
-                    df.at[index, "TCG Marketplace Price"] = 0.50
-                else:
-                    df.at[index, "TCG Marketplace Price"] = price
-            else:
-                # effectively a fail state cause what are the odds the lowest listed price is exactly market value
-                df.at[index, "TCG Marketplace Price"] = low_price_with_shipping
+            base = min(low_price_with_shipping, market_price)
+            spread = abs(market_price - low_price_with_shipping)
 
-        df.to_csv("output.csv", index=False)
+            # the following comment block is saved for potential future use
+            # Future: tiered fractions
+            # under_frac, over_frac = get_fractions(market_price)
+            # fraction = over_frac if low_price_with_shipping > market_price else under_frac
+
+            fraction = (
+                OVERPRICED_FRACTION
+                if low_price_with_shipping > market_price
+                else UNDERPRICED_FRACTION
+            )
+
+            price = max(
+                MIN_PRICE,
+                round(base + spread * fraction, 2) - SHIPPING_COST,
+            )
+            df.at[index, "TCG Marketplace Price"] = price
+        return df
+
     except TypeError:
-        # this happens when for some reason and entry in the dataframe is NaN
-        update_inventory_pricing(df)
+        # fallback: return a DataFrame even if some NaN caused issues
+        return update_inventory_pricing(df)
 
 
-def update_staged_pricing(df: pd.DataFrame):
-    process_purchase(df)
-    update_tcg_pricing(df)
+def update_staged_pricing(df: pd.DataFrame) -> pd.DataFrame:
+    return update_tcg_pricing(df)
+
+
+# -------------------------------
+# CLI / main execution
+# -------------------------------
 
 
 if __name__ == "__main__":
     t = input(
         "Are you updating inventory, updating pricing or updating staged inventory? "
-    )
+    ).strip()
     if t.lower() == "inventory":
         df_tcg = pd.read_csv(TCG_PRICE_FILE, keep_default_na=False, low_memory=False)
         df_inventory = pd.read_csv(INVENTORY_FILE, keep_default_na=False)
-        update_tcg_inventory(df_tcg, df_inventory)
+        final_df = update_tcg_inventory(df_tcg, df_inventory)
+        final_df.to_csv(OUTPUT_FILE, index=False)
+        process_purchase(final_df)
     elif t.lower() == "pricing":
         df = pd.read_csv(TCG_INVENTORY_FILE)
-        update_tcg_pricing(df)
+        updated_df = update_tcg_pricing(df)
+        updated_df.to_csv(OUTPUT_FILE, index=False)
     elif t.lower() == "staged":
         df = pd.read_csv(TCG_INVENTORY_FILE)
-        update_staged_pricing(df)
+        updated_df = update_staged_pricing(df)
+        updated_df.to_csv(OUTPUT_FILE, index=False)
+        process_purchase(updated_df)
     else:
         print(
-            'The only valid responses are "inventory" or "pricing". Please try again.'
+            'The only valid responses are "inventory", "pricing", or "staged". Please try again.'
         )
